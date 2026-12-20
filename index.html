@@ -186,16 +186,30 @@ function show(b){const n=$('num');n.textContent=S.count;
   $('leftT').textContent=(S.count>0&&S.count%S.goal===0)?`${S.count}カウント到達`:`合図まで あと${left}`;
   $('rawBar').style.width=(S.raw/S.per*100)+'%';
   if(b){n.classList.add('bump');setTimeout(()=>n.classList.remove('bump'),130)}}
+// 合図の音：Web Audioは消音モードで鳴らないので、WAVを作って<audio>で鳴らす
+let sigAudio=null,sigSec=0;
+function makeChime(){
+  const sr=22050,notes=[880,1175,1568],starts=[];let t=0.05;
+  for(let r=0;r<3;r++){for(const f of notes){starts.push([t,f]);t+=0.18}t+=0.35}
+  sigSec=t+0.2;const n=Math.ceil(sigSec*sr),pcm=new Float32Array(n);
+  for(const [st,f] of starts){const s0=Math.floor(st*sr),len=Math.floor(0.4*sr);
+    for(let i=0;i<len&&s0+i<n;i++){const tt=i/sr,ph=(f*tt)%1,tri=4*Math.abs(ph-0.5)-1;
+      const env=tt<0.02?tt/0.02:Math.exp(-(tt-0.02)*14);pcm[s0+i]+=tri*env*0.8}}
+  const buf=new ArrayBuffer(44+n*2),d=new DataView(buf),w=(o,s)=>{for(let i=0;i<s.length;i++)d.setUint8(o+i,s.charCodeAt(i))};
+  w(0,'RIFF');d.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,1,true);
+  d.setUint32(24,sr,true);d.setUint32(28,sr*2,true);d.setUint16(32,2,true);d.setUint16(34,16,true);w(36,'data');d.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++)d.setInt16(44+i*2,Math.max(-1,Math.min(1,pcm[i]))*32767,true);
+  sigAudio=new Audio(URL.createObjectURL(new Blob([buf],{type:'audio/wav'})));sigAudio.preload='auto';
+}
+// タップのときに一度鳴らす準備をしておくと、あとで自動の合図も鳴らせる
+function unlockSig(){if(!sigAudio)makeChime();if(sigAudio.dataset.ok)return;
+  sigAudio.muted=true;const p=sigAudio.play();
+  if(p)p.then(()=>{sigAudio.pause();sigAudio.currentTime=0;sigAudio.muted=false;sigAudio.dataset.ok='1'}).catch(()=>{sigAudio.muted=false})}
 function signal(real){
-  let c=ctx;
-  if(!c){try{if(!sigCtx)sigCtx=new (window.AudioContext||window.webkitAudioContext)();c=sigCtx;c.resume()}catch(e){return}}
-  const t0=c.currentTime+0.05,notes=[880,1175,1568];let t=t0;
-  for(let r=0;r<3;r++){for(const f of notes){
-    const o=c.createOscillator(),g=c.createGain();o.type='triangle';o.frequency.value=f;
-    g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.9,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+0.35);
-    o.connect(g);g.connect(c.destination);o.start(t);o.stop(t+0.4);t+=0.18}
-    t+=0.35}
-  muteUntil=performance.now()+(t-c.currentTime)*1000+800;ev=null;
+  if(!sigAudio)makeChime();
+  sigAudio.muted=false;sigAudio.currentTime=0;
+  const p=sigAudio.play();if(p)p.catch(e=>{if(!real)msg('合図の音を鳴らせませんでした（'+(e&&e.name||'')+'）。音量を上げて、もう一度押してください。')});
+  muteUntil=performance.now()+sigSec*1000+800;ev=null;
   if(real){const b=document.querySelector('.body');b.classList.remove('flash');void b.offsetWidth;b.classList.add('flash');setTimeout(()=>b.classList.remove('flash'),2100);
     $('status').textContent=`${S.count}カウントになりました`;
     setTimeout(()=>{if(mode==='listen')ui()},4000)}
@@ -256,13 +270,13 @@ function ui(){
   $('sensV').textContent='+'+S.sens+' dB';$('matchV').textContent=S.match+'%';$('gapV').textContent=(S.gap/1000).toFixed(2)+' 秒';
 }
 
-$('go').addEventListener('click',()=>{if(mode==='off'){msg('');start()}else stop()});
+$('go').addEventListener('click',()=>{if(mode==='off'){msg('');unlockSig();start()}else stop()});
 $('plus').addEventListener('click',()=>addSound());
 $('minus').addEventListener('click',()=>{if(S.raw>0)S.raw--;else if(S.count>0){S.count--;S.raw=S.per-1}save();show(false)});
 $('reset').addEventListener('click',()=>{const b=$('reset');
   if(b.classList.contains('arm')){S.count=0;S.raw=0;save();show(false);b.classList.remove('arm');b.textContent='0に戻す';clearTimeout(armT);return}
   b.classList.add('arm');b.textContent='もう一度で0';armT=setTimeout(()=>{b.classList.remove('arm');b.textContent='0に戻す'},3000)});
-$('learn').addEventListener('click',()=>{msg('');$('status').textContent='登録中…';startLearn();
+$('learn').addEventListener('click',()=>{msg('');unlockSig();$('status').textContent='登録中…';startLearn();
   setTimeout(()=>{if(mode==='learn')msg('数えたい音を6秒の間に3〜5回鳴らしてください。')},50)});
 $('clear').addEventListener('click',()=>{S.tpl=null;S.tplN=0;S.tplVoice=false;save();msg('登録を消しました。');ui()});
 for(const k of ['per','goal']){const el=$(k);el.value=S[k];el.addEventListener('change',()=>{

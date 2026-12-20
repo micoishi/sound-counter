@@ -304,7 +304,7 @@ function ui(){
   if(mode==='listen')$('status').textContent=S.tpl?'聞いています（登録した音を数えます）':(S.clack?'聞いています（鋭く鳴る音を数えます）':'聞いています（大きな音を数えます）');
   if(mode==='off')$('status').textContent='止まっています';
   $('learn').disabled=mode==='learn';
-  $('tpl').textContent=S.tpl?`登録済み（${S.tplN}回分の音から作成）。似た音だけを数えます。`:'未登録：いまは大きな音をすべて数えます。';
+  $('tpl').textContent=S.tpl?`登録済み（${S.tplN}回分の音から作成）。似た音だけを数えます。`:(S.clack?'未登録：いまは鋭く鳴る音をすべて数えます。':'未登録：いまは大きな音をすべて数えます。');
   $('clear').style.display=S.tpl?'':'none';
   $('sharpV').textContent='+'+S.sharp+' dB';$('sensV').textContent='+'+S.sens+' dB';$('matchV').textContent=S.match+'%';$('gapV').textContent=(S.gap/1000).toFixed(2)+' 秒';
 }

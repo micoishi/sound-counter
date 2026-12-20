@@ -68,7 +68,7 @@ li:first-child{border-top:0}
 @media(prefers-reduced-motion:reduce){#num,.prog div{transition:none}.body.flash{animation:none;outline:6px solid #f0a33a}}
 </style></head><body>
 <main>
-<h1>音カウンター</h1>
+<h1>音カウンター <span style="font-weight:500;font-size:13px">（第3版）</span></h1>
 <section class="body">
   <div class="win">
     <span id="num">0</span>
@@ -281,7 +281,8 @@ $('learn').addEventListener('click',()=>{msg('');unlockSig();$('status').textCon
 $('clear').addEventListener('click',()=>{S.tpl=null;S.tplN=0;S.tplVoice=false;save();msg('登録を消しました。');ui()});
 for(const k of ['per','goal']){const el=$(k);el.value=S[k];el.addEventListener('change',()=>{
   const v=Math.max(1,Math.min(+el.max,Math.round(+el.value)||S[k]));S[k]=v;el.value=v;S.raw=Math.min(S.raw,S.per-1);save();show(false)})}
-$('testSig').addEventListener('click',()=>signal(false));
+$('testSig').addEventListener('click',()=>{const b=$('testSig');msg('');signal(false);
+  b.textContent='鳴らしています…';b.disabled=true;setTimeout(()=>{b.textContent='合図の音をためす';b.disabled=false},Math.max(1500,sigSec*1000))});
 $('noVoice').checked=S.noVoice;$('noVoice').addEventListener('change',()=>{S.noVoice=$('noVoice').checked;save()});
 for(const k of ['sens','match','gap']){const el=$(k);el.value=S[k];el.addEventListener('input',()=>{S[k]=+el.value;save();ui()})}
 document.addEventListener('pointerdown',()=>{if(ctx&&ctx.state!=='running'&&mode!=='off')ctx.resume().then(()=>ui()).catch(()=>{})});

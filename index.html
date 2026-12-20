@@ -72,7 +72,7 @@ li:first-child{border-top:0}
 </style></head><body>
 <div id="flash" aria-hidden="true"></div>
 <main>
-<h1>数取りアプリ <span style="font-weight:500;font-size:13px">（第6版）</span></h1>
+<h1>数取りアプリ <span style="font-weight:500;font-size:13px">（第7版）</span></h1>
 <section class="body">
   <div class="win">
     <span id="num">0</span>
@@ -129,16 +129,16 @@ const save=()=>{try{localStorage.setItem('soundCounter1',JSON.stringify(S))}catc
 // 第6版で音の比べ方を変えたので、前の版で登録した音は使えない
 let oldTpl=false;if(S.tpl&&S.tplV!==2){S.tpl=null;S.tplN=0;S.tplVoice=false;oldTpl=true;save()}
 const NB=24;
-let ctx=null,an=null,stream=null,raf=0,fbuf,tbuf,bands=[],mode='off',floor=null,bg=null,lastT=0,ev=null,lastHit=0,learnEvs=[],learnEnd=0,wake=null,logs=[],armT=0,muteUntil=0,sigCtx=null,lastDb=0;
+let ctx=null,an=null,stream=null,raf=0,fbuf,tbuf,bands=[],mode='off',floor=null,bg=null,prevP=null,lastT=0,ev=null,lastHit=0,learnEvs=[],learnEnd=0,wake=null,logs=[],armT=0,muteUntil=0,sigCtx=null,lastDb=0;
 
 function setupBands(sr,n){const hz=sr/2/n,lo=120,hi=Math.min(9000,sr/2-200);bands=[];
   for(let i=0;i<NB;i++){const a=lo*Math.pow(hi/lo,i/NB),b=lo*Math.pow(hi/lo,(i+1)/NB);const s=Math.floor(a/hz);bands.push([s,Math.max(s+1,Math.ceil(b/hz))])}}
 // 帯域ごとの強さ（そのままの値）
 function bandPow(){an.getFloatFrequencyData(fbuf);
   return bands.map(([s,e])=>{let p=0;for(let k=s;k<e;k++)p+=Math.pow(10,fbuf[k]/10);return p/(e-s)})}
-// 周りの音(bg)を差し引いた形。周りの音が混じっても、増えた分だけで比べる
-function vec(P){
-  const d=P.map((p,i)=>Math.max(p-2*bg[i],0)),mx=Math.max(...d),v=d.map(x=>10*Math.log10(x+mx*1e-3+1e-15));
+// 周りの音(bg)と、鳴る直前の音(ref：話し声など)を差し引いた形。増えた分だけで比べる
+function vec(P,ref){
+  const d=P.map((p,i)=>Math.max(p-Math.max(2*bg[i],ref?1.5*ref[i]:0),0)),mx=Math.max(...d),v=d.map(x=>10*Math.log10(x+mx*1e-3+1e-15));
   const m=v.reduce((a,b)=>a+b,0)/NB;return v.map(x=>x-m)}
 // 登録した音が強く出る帯域ほど重く見る
 let W=null,Wfor=null;
@@ -175,14 +175,21 @@ function tick(){
     L=10*Math.log10(a+1e-12)+30;base=Math.max(10*Math.log10(b+1e-12)+30,-80)}
   const thr=base+S.sens;
   $('fill').style.width=pct(L)+'%';if(now-lastDb>250){lastDb=now;$('db').textContent=`入力 ${Lin<=-115?'なし（無音）':Math.round(Lin)+' dB'}`}$('fill').classList.toggle('hot',L>thr);$('thr').style.left=pct(thr)+'%';
+  const begin=()=>{const ref=prevP||bg;ev={t:now,peak:L,last:L,ref,v:vec(P,ref),below:0,n:1,vo:voiced()?1:0}};
   if(muted)ev=null;
-  else if(!ev){if(L>thr&&now-lastHit>S.gap)ev={t:now,peak:L,v:vec(P),below:0,n:1,vo:voiced()?1:0}}
+  else if(!ev){if(L>thr&&now-lastHit>S.gap)begin()}
   else{
-    if(L>ev.peak){ev.peak=L;ev.v=vec(P)}
-    if(!ev.below){ev.n++;if(voiced())ev.vo++}
-    if(L<thr-3){if(!ev.below)ev.below=now}else ev.below=0;
-    if((ev.below&&now-ev.below>50)||now-ev.t>1500){finish(ev,now);ev=null}
+    // 鳴っている最中（話し声など）に急に大きくなったら、そこから新しい音として切り分ける
+    if(L>ev.last+6&&now-ev.t>60&&now-lastHit>S.gap){finish(ev,now);begin()}
+    else{
+      if(L>ev.peak){ev.peak=L;ev.v=vec(P,ev.ref)}
+      if(!ev.below){ev.n++;if(voiced())ev.vo++}
+      if(L<thr-3){if(!ev.below)ev.below=now}else ev.below=0;
+      ev.last=L;
+      if((ev.below&&now-ev.below>50)||now-ev.t>400){finish(ev,now);ev=null}
+    }
   }
+  prevP=P;
   // 周りの音を、目的の音が鳴っていないあいだだけ少しずつ覚える（dBで追う）
   const dt=Math.min(0.2,(now-(lastT||now))/1000);lastT=now;
   if(!ev&&!muted&&L<=thr){const up=1-Math.exp(-dt/0.25),dn=1-Math.exp(-dt/0.08);
@@ -197,8 +204,11 @@ function finish(e,now){
   const vr=e.vo/e.n;
   if(mode==='learn'){learnEvs.push({v:e.v,vr});lastHit=now;return}
   let s=null,hit=true,why='';
-  if(S.noVoice&&!S.tplVoice&&e.n>=3&&vr>=0.4){logs.unshift({t:new Date(),hit:false,s:null,why:'人の声'});logs=logs.slice(0,30);renderLog();return}
-  if(S.tpl){s=Math.max(sim(e.v,S.tpl),near(e.v,S.tpl));hit=s*100>=S.match}
+  const isVoice=S.noVoice&&!S.tplVoice&&e.n>=3&&vr>=0.4;
+  // 登録した音に似ていれば、声が重なっていても数える。声だけのときは捨てる
+  if(S.tpl){s=Math.max(sim(e.v,S.tpl),near(e.v,S.tpl));hit=s*100>=S.match;if(!hit&&isVoice)why='人の声'}
+  else if(isVoice){hit=false;why='人の声'}
+  if(why){logs.unshift({t:new Date(),hit:false,s,why});logs=logs.slice(0,30);renderLog();return}
   if(hit){lastHit=now;addSound()}
   logs.unshift({t:new Date(),hit,s});logs=logs.slice(0,30);renderLog();
 }
@@ -238,7 +248,7 @@ async function start(){
   ctx.onstatechange=()=>{if(ctx&&ctx.state!=='running'&&mode!=='off')$('status').textContent='音が止まりました。画面をタップすると再開します'};
   const src=ctx.createMediaStreamSource(stream);an=ctx.createAnalyser();an.fftSize=2048;an.smoothingTimeConstant=0;src.connect(an);
   fbuf=new Float32Array(an.frequencyBinCount);tbuf=new Float32Array(an.fftSize);setupBands(ctx.sampleRate,an.frequencyBinCount);
-  floor=null;bg=null;ev=null;lastHit=0;mode='listen';
+  floor=null;bg=null;prevP=null;ev=null;lastHit=0;mode='listen';
   await lockScreen();
   cancelAnimationFrame(raf);tick();ui();return true;
 }

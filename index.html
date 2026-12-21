@@ -72,7 +72,7 @@ li:first-child{border-top:0}
 </style></head><body>
 <div id="flash" aria-hidden="true"></div>
 <main>
-<h1>数取りアプリ <span style="font-weight:500;font-size:13px">（第9版）</span></h1>
+<h1>数取りアプリ <span style="font-weight:500;font-size:13px">（第10版）</span></h1>
 <section class="body">
   <div class="win">
     <span id="num">0</span>
@@ -131,7 +131,7 @@ const save=()=>{try{localStorage.setItem('soundCounter1',JSON.stringify(S))}catc
 // 第6版で音の比べ方を変えたので、前の版で登録した音は使えない
 let oldTpl=false;if(S.tpl&&S.tplV!==2){S.tpl=null;S.tplN=0;S.tplVoice=false;oldTpl=true;save()}
 const NB=24;
-let ctx=null,an=null,stream=null,raf=0,fbuf,tbuf,bands=[],mode='off',floor=null,bg=null,lastT=0,hist=[],pend=null,lastSeenA=-9,lastHitA=-9,ev=null,lastHit=0,learnEvs=[],learnEnd=0,wake=null,logs=[],armT=0,muteUntil=0,sigCtx=null,lastDb=0;
+let ctx=null,an=null,stream=null,raf=0,fbuf,tbuf,bands=[],mode='off',floor=null,bg=null,lastT=0,anT=null,tbig=null,lastEndA=0,queue=[],lastSeenA=-9,lastHitA=-9,ev=null,lastHit=0,learnEvs=[],learnEnd=0,wake=null,logs=[],armT=0,muteUntil=0,sigCtx=null,lastDb=0;
 
 function setupBands(sr,n){const hz=sr/2/n,lo=120,hi=Math.min(9000,sr/2-200);bands=[];
   for(let i=0;i<NB;i++){const a=lo*Math.pow(hi/lo,i/NB),b=lo*Math.pow(hi/lo,(i+1)/NB);const s=Math.floor(a/hz);bands.push([s,Math.max(s+1,Math.ceil(b/hz))])}}
@@ -173,20 +173,38 @@ function transient(){
   return {r:best,k:bk,B};
 }
 // 拍子木モード：鋭く鳴り始めた音が、窓のまん中あたりに来たところで音色を比べる
-function clackTick(now,P){
-  const sr=ctx.sampleRate,N=tbuf.length,t=ctx.currentTime,start=t-N/sr;
-  const tr=transient();
-  if(!pend&&tr.k>=0&&tr.r>=S.sharp){const ta=start+tr.k*tr.B/sr;
-    if(ta-lastSeenA>0.06){let ref=bg;for(const h of hist)if(now-h.t>=60){ref=h.P;break}pend={ta,ref,r:tr.r}}}
-  if(pend&&(pend.ta-start)*sr<=N*0.62){
-    const v=vec(P,pend.ref);lastSeenA=pend.ta;
-    if(mode==='learn'){learnEvs.push({v,vr:0});pend=null;return}
-    let s=null,hit=pend.ta-lastHitA>S.gap/1000,why='';
-    if(!hit)why='間隔が短い';
-    else if(S.tpl){s=Math.max(sim(v,S.tpl),near(v,S.tpl));hit=s*100>=S.match}
-    if(hit){lastHitA=pend.ta;lastHit=now;addSound()}
-    if(why!=='間隔が短い'){logs.unshift({t:new Date(),hit,s});logs=logs.slice(0,30);renderLog()}
-    pend=null;
+// 自前のFFT（Web Audioと同じBlackman窓・2048点）で、記録の好きな位置の音色を調べる
+const FN=2048,FW=Float64Array.from({length:FN},(_,i)=>0.42-0.5*Math.cos(2*Math.PI*i/FN)+0.08*Math.cos(4*Math.PI*i/FN));
+function fft(re,im){const n=re.length;
+  for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+  for(let len=2;len<=n;len<<=1){const a=-2*Math.PI/len,wr=Math.cos(a),wi=Math.sin(a);
+    for(let i=0;i<n;i+=len){let cr=1,ci=0;for(let k=0;k<len/2;k++){const p=i+k,q=p+len/2,vr=re[q]*cr-im[q]*ci,vi=re[q]*ci+im[q]*cr;
+      re[q]=re[p]-vr;im[q]=im[p]-vi;re[p]+=vr;im[p]+=vi;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}}
+function powAt(buf,s){const re=new Float64Array(FN),im=new Float64Array(FN);
+  for(let i=0;i<FN;i++){const j=s+i;re[i]=(j>=0&&j<buf.length?buf[j]:0)*FW[i]}
+  fft(re,im);
+  return bands.map(([a,b])=>{let p=0;for(let k=a;k<b;k++)p+=(re[k]*re[k]+im[k]*im[k])/(FN*FN);return p/(b-a)})}
+// 拍子木モード：約0.17秒分の記録を、前回の続きから全部調べる（画面の描き直しが遅れても聞き漏らさない）
+function clackTick(now){
+  const sr=ctx.sampleRate;anT.getFloatTimeDomainData(tbig);
+  const N=tbig.length,tE=ctx.currentTime,t0=tE-N/sr,B=64,K=N/B;
+  let fresh=lastEndA?Math.ceil((tE-lastEndA)*sr/B)+1:K;fresh=Math.max(0,Math.min(K-13,fresh));lastEndA=tE;
+  if(fresh>0){
+    const k0=K-fresh,e=new Float32Array(K);
+    for(let k=k0-12;k<K;k++){let s=0;for(let i=Math.max(2,k*B);i<(k+1)*B;i++){const y=tbig[i]-2*tbig[i-1]+tbig[i-2];s+=y*y}e[k]=s/B+1e-14}
+    for(let k=k0;k<K;k++){let m=0;for(let j=k-12;j<k-1;j++)m+=e[j];m/=11;const r=10*Math.log10(e[k]/m),ta=t0+k*B/sr;
+      if(r>=S.sharp&&ta-lastSeenA>0.06){lastSeenA=ta;queue.push({ta,r})}}
+  }
+  // 「カチッ」のあと0.03秒たったら、その前後を切り出して音色を比べる
+  while(queue.length&&tE-queue[0].ta>=0.03){
+    const q=queue.shift(),idx=Math.round((q.ta-t0)*sr);
+    const P=powAt(tbig,idx-Math.round(0.45*FN)),rs=idx-Math.round(0.012*sr)-FN,ref=rs>=0?powAt(tbig,rs):bg,v=vec(P,ref);
+    if(mode==='learn'){learnEvs.push({v,vr:0});continue}
+    let s=null,hit=q.ta-lastHitA>S.gap/1000;
+    if(!hit)continue;
+    if(S.tpl){s=Math.max(sim(v,S.tpl),near(v,S.tpl));hit=s*100>=S.match}
+    if(hit){lastHitA=q.ta;lastHit=now;addSound()}
+    logs.unshift({t:new Date(),hit,s});logs=logs.slice(0,30);renderLog();
   }
 }
 
@@ -202,7 +220,7 @@ function tick(){
     L=10*Math.log10(a+1e-12)+30;base=Math.max(10*Math.log10(b+1e-12)+30,-80)}
   const thr=base+S.sens;
   $('fill').style.width=pct(L)+'%';if(now-lastDb>250){lastDb=now;$('db').textContent=`入力 ${Lin<=-115?'なし（無音）':Math.round(Lin)+' dB'}`}$('fill').classList.toggle('hot',L>thr);$('thr').style.left=pct(thr)+'%';
-  if(S.clack){ev=null;clackTick(now,P)}
+  if(S.clack){ev=null;clackTick(now)}
   else if(muted)ev=null;
   else if(!ev){if(L>thr&&now-lastHit>S.gap)ev={t:now,peak:L,v:vec(P),below:0,n:1,vo:voiced()?1:0}}
   else{
@@ -213,10 +231,9 @@ function tick(){
   }
   // 周りの音を、目的の音が鳴っていないあいだだけ少しずつ覚える（dBで追う）
   const dt=Math.min(0.2,(now-(lastT||now))/1000);lastT=now;
-  if(!ev&&!muted&&!pend&&(S.clack||L<=thr)){const up=1-Math.exp(-dt/0.25),dn=1-Math.exp(-dt/0.08);
+  if(!ev&&!muted&&!queue.length&&(S.clack||L<=thr)){const up=1-Math.exp(-dt/0.25),dn=1-Math.exp(-dt/0.08);
     for(let i=0;i<NB;i++){const a=10*Math.log10(bg[i]+1e-15),b=10*Math.log10(P[i]+1e-15);
       bg[i]=Math.pow(10,(a+(b-a)*(b<a?dn:up))/10)}}
-  hist.unshift({t:now,P});while(hist.length>2&&now-hist[hist.length-2].t>150)hist.pop();
   if(mode==='learn'){const r=Math.ceil((learnEnd-now)/1000);
     $('status').textContent=`登録中… あと${Math.max(0,r)}秒（${learnEvs.length}回）`;
     if(now>=learnEnd)endLearn()}
@@ -269,8 +286,9 @@ async function start(){
   try{await rp}catch(e){}
   ctx.onstatechange=()=>{if(ctx&&ctx.state!=='running'&&mode!=='off')$('status').textContent='音が止まりました。画面をタップすると再開します'};
   const src=ctx.createMediaStreamSource(stream);an=ctx.createAnalyser();an.fftSize=2048;an.smoothingTimeConstant=0;src.connect(an);
+  anT=ctx.createAnalyser();anT.fftSize=16384;anT.smoothingTimeConstant=0;src.connect(anT);tbig=new Float32Array(anT.fftSize);
   fbuf=new Float32Array(an.frequencyBinCount);tbuf=new Float32Array(an.fftSize);setupBands(ctx.sampleRate,an.frequencyBinCount);
-  floor=null;bg=null;hist=[];pend=null;lastSeenA=-9;lastHitA=-9;ev=null;lastHit=0;mode='listen';
+  floor=null;bg=null;queue=[];lastEndA=0;lastSeenA=-9;lastHitA=-9;ev=null;lastHit=0;mode='listen';
   await lockScreen();
   cancelAnimationFrame(raf);tick();ui();return true;
 }
@@ -287,7 +305,7 @@ async function lockScreen(){try{if(navigator.wakeLock)wake=await navigator.wakeL
 async function startLearn(){
   msg('');
   if(mode==='off'&&!(await start()))return;
-  mode='learn';learnEvs=[];learnEnd=performance.now()+6000;ev=null;pend=null;ui();
+  mode='learn';learnEvs=[];learnEnd=performance.now()+6000;ev=null;queue=[];ui();
 }
 function endLearn(){
   if(learnEvs.length){
@@ -296,7 +314,7 @@ function endLearn(){
     S.tplVoice=learnEvs.reduce((a,e)=>a+e.vr,0)/learnEvs.length>=0.4;save();
     msg(`${learnEvs.length}回分の音を登録しました。`+(S.tplVoice&&S.noVoice?'登録した音が人の声に近いため、声の除外はこの音には使いません。':'')+'このまま数え始めます。');
   }else msg('音を拾えませんでした。スマホの近くで、もう少しはっきり鳴らしてください。');
-  mode='listen';lastHit=performance.now();if(ctx)lastHitA=ctx.currentTime;pend=null;ui();
+  mode='listen';lastHit=performance.now();if(ctx)lastHitA=ctx.currentTime;queue=[];ui();
 }
 function ui(){
   const on=mode!=='off';
@@ -321,7 +339,7 @@ $('clear').addEventListener('click',()=>{S.tpl=null;S.tplN=0;S.tplVoice=false;S.
 for(const k of ['per','goal']){const el=$(k);el.value=S[k];el.addEventListener('change',()=>{
   const v=Math.max(1,Math.min(+el.max,Math.round(+el.value)||S[k]));S[k]=v;el.value=v;S.raw=Math.min(S.raw,S.per-1);save();show(false)})}
 $('noVoice').checked=S.noVoice;$('noVoice').addEventListener('change',()=>{S.noVoice=$('noVoice').checked;save()});
-$('clack').checked=S.clack;$('clack').addEventListener('change',()=>{S.clack=$('clack').checked;pend=null;ev=null;save();ui()});
+$('clack').checked=S.clack;$('clack').addEventListener('change',()=>{S.clack=$("clack").checked;queue=[];lastEndA=0;ev=null;save();ui()});
 for(const k of ['sharp','sens','match','gap']){const el=$(k);el.value=S[k];el.addEventListener('input',()=>{S[k]=+el.value;save();ui()})}
 document.addEventListener('pointerdown',()=>{if(ctx&&ctx.state!=='running'&&mode!=='off')ctx.resume().then(()=>ui()).catch(()=>{})});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&mode!=='off'){lockScreen();if(ctx)ctx.resume().catch(()=>{})}});
